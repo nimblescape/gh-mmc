@@ -116,6 +116,23 @@ func (s *student) status() string {
 	return statusExisting
 }
 
+// checkStarter checks the starter repository of a course against its template repository. An existing starter
+// repository must have been created from the template repository of the course, e.g. by a previous run. A course
+// without a template repository has no template to create the starter repository from, so its starter repository
+// must exist already, and it is not checked against a template.
+func checkStarter(starter ghapi.GithubRepository, starterExists bool, starterURL, templateURL, templateFullName, course string) error {
+	if templateFullName == "" {
+		if !starterExists {
+			return fmt.Errorf("starter repository %s does not exist, and course %s has no template repository to create it from", starterURL, course)
+		}
+		return nil
+	}
+	if starterExists && (starter.TemplateRepository == nil || !strings.EqualFold(starter.TemplateRepository.FullName, templateFullName)) {
+		return fmt.Errorf("starter repository %s exists already, but was not created from %s", starterURL, templateURL)
+	}
+	return nil
+}
+
 func NewCmdPull(f *cmdutil.Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pull",
@@ -145,7 +162,10 @@ func NewCmdPull(f *cmdutil.Factory) *cobra.Command {
 
 			The starter repository is created from the template repository unless it exists
 			already. An existing starter repository must have been created from the template
-			repository. The starter repository is always private, whether the template
+			repository. A course whose course.json has an empty TemplateRepository has no
+			template repository, e.g. because its starter repository was moved from another
+			course: its starter repository must exist already, and it is not checked against a
+			template repository. The starter repository is always private, whether the template
 			repository is public or private, so that the student repositories forked from it
 			are private as well. An existing starter or student repository that is not private
 			is made private.
@@ -321,9 +341,14 @@ func Run() {
 		starterURL = crs.StarterRepository
 	}
 
-	templateFullName, err := ghapi.FullNameFromURL(templateURL)
-	if err != nil {
-		mmc.Fatal(fmt.Errorf("invalid template repository of course %s: %v", course, err))
+	// A course without a template repository, i.e. an empty TemplateRepository in course.json, has a starter
+	// repository that was not created from a template, e.g. one that was moved from another course
+	var templateFullName string
+	if templateURL != "" {
+		templateFullName, err = ghapi.FullNameFromURL(templateURL)
+		if err != nil {
+			mmc.Fatal(fmt.Errorf("invalid template repository of course %s: %v", course, err))
+		}
 	}
 	starterFullName, err := ghapi.FullNameFromURL(starterURL)
 	if err != nil {
@@ -359,15 +384,14 @@ func Run() {
 		existing[strings.ToLower(r.Name)] = r
 	}
 
-	// An existing starter repository must have been created from the template repository of the course,
-	// e.g. by a previous run
 	starter, err := ghapi.GetRepository(client, starterFullName)
 	starterExists := err == nil
 	if err != nil && !ghapi.IsNotFound(err) {
 		mmc.Fatal(fmt.Errorf("failed to get starter repository %s: %v", starterURL, err))
 	}
-	if starterExists && (starter.TemplateRepository == nil || !strings.EqualFold(starter.TemplateRepository.FullName, templateFullName)) {
-		mmc.Fatal(fmt.Errorf("starter repository %s exists already, but was not created from %s", starterURL, templateURL))
+	err = checkStarter(starter, starterExists, starterURL, templateURL, templateFullName, course)
+	if err != nil {
+		mmc.Fatal(err)
 	}
 
 	if isNewCourse {

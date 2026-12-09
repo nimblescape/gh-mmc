@@ -97,6 +97,17 @@ Right after the course name is entered, the command creates the course folder in
 }
 ```
 
+A course can also have no template repository, e.g. because its starter repository was moved from another course with its history and must not be linked to a template. Then `TemplateRepository` in `course.json` is empty, and the starter repository must exist already in the organization of the classroom. Create the course folder and its `course.json` by hand, with the name of the course folder matching the name of the starter repository *classroom*-*course*:
+
+```json
+{
+    "TemplateRepository": "",
+    "StarterRepository": "https://github.com/HTLD-STH-SWP/2026-3cWI-SWP-module-oop-2"
+}
+```
+
+`gh mmc pull` then sets up the course like any other course, except that it neither creates the starter repository nor checks it against a template repository.
+
 The starter repository is always cloned into a folder named after the classroom, and every student repository into a folder *lastname*.*firstname* of the course folder, made from the email *firstname*.*lastname*@domain.tld of the student:
 
 ```
@@ -106,7 +117,7 @@ classroom/course/classroom/.git
 classroom/course/lastname.firstname/.git
 ```
 
-`gh mmc pull` run within a course sets up that course again with the metadata of `course.json`, e.g., after adding students or after students accepted the invitation to the organization. The starter repository is created from the template repository if it does not exist yet, and missing student repositories are created. Valid student repositories that exist already are left as is if the student has write access already, except that GitHub Actions and all their workflows are enabled on every run: GitHub does not run the workflows of a fork on events like push or schedule otherwise, and only knows the workflows of a fork after the first push to it. Student repositories are synchronized with the starter repository, see [Syncing](#syncing). Repositories that are not cloned yet are cloned, and repositories that are cloned already are pulled. Local changes are stashed before pulling and restored afterwards. Every valid student repository that is available on GitHub is cloned or pulled, even if it could not be set up or synchronized completely.
+`gh mmc pull` run within a course sets up that course again with the metadata of `course.json`, e.g., after adding students or after students accepted the invitation to the organization. The starter repository is created from the template repository if it does not exist yet, and missing student repositories are created. An existing starter repository must have been created from the template repository of the course, unless the course has no template repository. Valid student repositories that exist already are left as is if the student has write access already, except that GitHub Actions and all their workflows are enabled on every run: GitHub does not run the workflows of a fork on events like push or schedule otherwise, and only knows the workflows of a fork after the first push to it. Student repositories are synchronized with the starter repository, see [Syncing](#syncing). Repositories that are not cloned yet are cloned, and repositories that are cloned already are pulled. Local changes are stashed before pulling and restored afterwards. Every valid student repository that is available on GitHub is cloned or pulled, even if it could not be set up or synchronized completely.
 
 There is only one student repository per student in a course, named after the GitHub user of the student. A student repository on GitHub is invalid if its student is not a member of the organization, or if any user other than you and the organization owners has write access to it. It is invalid as well if forking the starter repository returns another repository than the student repository, e.g., because its name was taken in the meantime. Invalid student repositories are only reported: they are neither changed on GitHub, nor cloned or pulled. Fix them on GitHub. `gh mmc` never deletes a repository, neither on GitHub nor locally.
 
