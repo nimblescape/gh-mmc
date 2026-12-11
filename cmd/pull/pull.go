@@ -30,10 +30,11 @@ const (
 	contentTimeout = 60 * time.Second
 
 	// defaultJobs is the number of repositories that are processed at the same time by default. GitHub allows up to
-	// 100 concurrent requests and 900 points per minute, i.e. 1 point for every GET and 5 for every other request. An
+	// 100 concurrent requests and 900 points per minute, i.e. 1 point for every GET and 5 for every other request. A
+	// student repository makes up to 3 requests at the same time, i.e. up to 48 for 16 student repositories. An
 	// existing student repository costs about 15 points per run, so a course with 30 students stays at about half of
-	// it, even if the run takes less than a minute.
-	defaultJobs = 8
+	// the points per minute, even if the run takes less than a minute.
+	defaultJobs = 16
 )
 
 // repoNamePattern matches the characters GitHub allows in repository names
@@ -222,8 +223,11 @@ func NewCmdPull(f *cmdutil.Factory) *cobra.Command {
 			even if it could not be set up or synchronized completely.
 
 			The starter repository and the student repositories are processed in parallel, up
-			to --jobs repositories at the same time, 8 by default, since nearly all of the time
-			is spent waiting for GitHub. --jobs 1 processes them one after the other.
+			to --jobs repositories at the same time, 16 by default, since nearly all of the
+			time is spent waiting for GitHub. The steps of a student repository that do not
+			depend on each other run at the same time as well, e.g. granting write access,
+			enabling the workflows, and synchronizing and pulling it. --jobs 1 processes the
+			repositories one after the other.
 
 			The command lists the starter repository first and then every student once, in the
 			order of the students, by the local folder and the URL of the repository, e.g.
@@ -376,14 +380,35 @@ func Run(jobs int) {
 		mmc.Fatal(fmt.Errorf("invalid starter repository of course %s: %v", course, err))
 	}
 
+	// The logged in user, the owners and the members of the organization and the starter repository are independent
+	// of each other, so they are requested at the same time. An existing starter repository is checked for content
+	// right away, since it cannot be forked before.
+	var (
+		me                              ghapi.GitHubUser
+		owners                          []ghapi.GitHubUser
+		membership                      *ghapi.OrganizationMembership
+		starter                         ghapi.GithubRepository
+		meErr, ownersErr, membershipErr error
+		starterErr, starterContentErr   error
+	)
+	parallel(
+		func() { me, meErr = ghapi.GetCurrentUser(client) },
+		func() { owners, ownersErr = ghapi.ListOrganizationOwners(client, org) },
+		func() { membership, membershipErr = ghapi.LoadOrganizationMembership(client, org) },
+		func() {
+			starter, starterErr = ghapi.GetRepository(client, starterFullName)
+			if starterErr == nil {
+				starterContentErr = ghapi.WaitForRepositoryContent(client, starter, contentTimeout)
+			}
+		},
+	)
+
 	// The logged in user and the organization owners may have write access to student repositories
-	me, err := ghapi.GetCurrentUser(client)
-	if err != nil {
-		mmc.Fatal(fmt.Errorf("failed to get logged in user: %v", err))
+	if meErr != nil {
+		mmc.Fatal(fmt.Errorf("failed to get logged in user: %v", meErr))
 	}
-	owners, err := ghapi.ListOrganizationOwners(client, org)
-	if err != nil {
-		mmc.Fatal(fmt.Errorf("failed to list owners of organization %s: %v", org, err))
+	if ownersErr != nil {
+		mmc.Fatal(fmt.Errorf("failed to list owners of organization %s: %v", org, ownersErr))
 	}
 	staff := map[string]bool{strings.ToLower(me.Login): true}
 	for _, o := range owners {
@@ -391,15 +416,13 @@ func Run(jobs int) {
 	}
 
 	// Students must be members of the organization
-	membership, err := ghapi.LoadOrganizationMembership(client, org)
-	if err != nil {
-		mmc.Fatal(err)
+	if membershipErr != nil {
+		mmc.Fatal(membershipErr)
 	}
 
-	starter, err := ghapi.GetRepository(client, starterFullName)
-	starterExists := err == nil
-	if err != nil && !ghapi.IsNotFound(err) {
-		mmc.Fatal(fmt.Errorf("failed to get starter repository %s: %v", starterURL, err))
+	starterExists := starterErr == nil
+	if starterErr != nil && !ghapi.IsNotFound(starterErr) {
+		mmc.Fatal(fmt.Errorf("failed to get starter repository %s: %v", starterURL, starterErr))
 	}
 	err = checkStarter(starter, starterExists, starterURL, templateURL, templateFullName, course)
 	if err != nil {
@@ -442,9 +465,12 @@ func Run(jobs int) {
 		starterChanges = append(starterChanges, "made private")
 	}
 
-	err = ghapi.WaitForRepositoryContent(client, starter, contentTimeout)
-	if err != nil {
-		mmc.Fatal(err)
+	// A starter repository created from a template is populated asynchronously
+	if !starterExists {
+		starterContentErr = ghapi.WaitForRepositoryContent(client, starter, contentTimeout)
+	}
+	if starterContentErr != nil {
+		mmc.Fatal(starterContentErr)
 	}
 
 	students := make([]*student, 0, len(c.Students))
@@ -603,36 +629,75 @@ func processStudent(client *api.RESTClient, s *student, org string, starter ghap
 	}
 	s.repository = repository
 	s.created = !exists && s.repository.FullName != ""
-	s.changes = changes
+	setUp := err == nil
 	if err != nil {
 		s.fail(err)
 	}
 	if s.repository.FullName == "" {
+		s.changes = changes
 		return
 	}
 
-	// Student repositories are synchronized with the starter repository on GitHub before they are pulled, so that the
-	// local clones have the latest state. Forks created in this run are up to date with the starter repository
-	// already.
-	if !s.created {
-		branch := s.repository.DefaultBranch
-		if branch == "" {
-			branch = "main"
-		}
-		mergeType, err := ghapi.MergeUpstream(client, s.repository, branch)
-		if err != nil {
-			s.fail(fmt.Errorf("failed to sync with the starter repository: %v", err))
-		} else {
-			s.synced = mergeType != syncUpToDate
-		}
-	}
+	// Granting write access, enabling the workflows, and synchronizing and pulling the student repository do not
+	// depend on each other, so they run at the same time. Student repositories are synchronized with the starter
+	// repository on GitHub before they are pulled, so that the local clones have the latest state. Forks created in
+	// this run are up to date with the starter repository already. Available student repositories are cloned or
+	// pulled, even if they could not be set up or synchronized completely.
+	var (
+		granted, enabled                       bool
+		mergeType                              string
+		grantErr, enableErr, syncErr, cloneErr error
+	)
+	parallel(
+		func() {
+			if setUp && !s.hasWriteAccess {
+				grantErr = ghapi.AddCollaborator(client, s.repository, s.githubUser, "push")
+				granted = grantErr == nil
+			}
+		},
+		func() {
+			if setUp {
+				enabled, enableErr = enableWorkflows(client, s.repository)
+			}
+		},
+		func() {
+			if !s.created {
+				branch := s.repository.DefaultBranch
+				if branch == "" {
+					branch = "main"
+				}
+				mergeType, syncErr = ghapi.MergeUpstream(client, s.repository, branch)
+			}
+			s.local, cloneErr = syncClone(client, s.repository, filepath.Join(courseFolder, s.folder))
+		},
+	)
 
-	// Available student repositories are cloned or pulled, even if they could not be set up or synchronized completely
-	action, err := syncClone(client, s.repository, filepath.Join(courseFolder, s.folder))
-	if err != nil {
-		s.fail(err)
+	if granted {
+		changes = append(changes, "granted "+s.githubUser+" write access")
 	}
-	s.local = action
+	if enabled {
+		changes = append(changes, "enabled workflows")
+	}
+	s.changes = changes
+	s.synced = !s.created && syncErr == nil && mergeType != syncUpToDate
+	for _, err := range []error{
+		wrapError(grantErr, "failed to grant %s write access", s.githubUser),
+		enableErr,
+		wrapError(syncErr, "failed to sync with the starter repository"),
+		cloneErr,
+	} {
+		if err != nil {
+			s.fail(err)
+		}
+	}
+}
+
+// wrapError prefixes the error with the message, or returns nil if there is no error
+func wrapError(err error, format string, args ...any) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %v", fmt.Sprintf(format, args...), err)
 }
 
 // checkStudentRepository checks if the student repository on GitHub is valid. It is invalid if the student is not a
@@ -667,9 +732,8 @@ func checkStudentRepository(client *api.RESTClient, s *student, org string, staf
 	}
 }
 
-// setupStudentRepository forks the starter repository into the student repository unless it exists already, makes
-// sure it is private, grants the student write access to it unless the student has it already, and enables its
-// workflows. It returns the student repository and the changes made to it. On errors, it returns the student
+// setupStudentRepository forks the starter repository into the student repository unless it exists already, and makes
+// sure it is private. It returns the student repository and the changes made to it. On errors, it returns the student
 // repository as well if it exists. If GitHub returns another repository than the requested fork, the student
 // repository is marked invalid, since there is only one student repository per student in a course.
 func setupStudentRepository(client *api.RESTClient, org string, starter ghapi.GithubRepository, s *student) (ghapi.GithubRepository, []string, error) {
@@ -698,22 +762,6 @@ func setupStudentRepository(client *api.RESTClient, org string, starter ghapi.Gi
 		changes = append(changes, "made private")
 	}
 
-	if !s.hasWriteAccess {
-		err := ghapi.AddCollaborator(client, repository, s.githubUser, "push")
-		if err != nil {
-			return repository, changes, fmt.Errorf("failed to grant %s write access: %v", s.githubUser, err)
-		}
-		changes = append(changes, "granted "+s.githubUser+" write access")
-	}
-
-	enabled, err := enableWorkflows(client, repository)
-	if err != nil {
-		return repository, changes, err
-	}
-	if enabled {
-		changes = append(changes, "enabled workflows")
-	}
-
 	return repository, changes, nil
 }
 
@@ -724,25 +772,43 @@ func setupStudentRepository(client *api.RESTClient, org string, starter ghapi.Gi
 // workflows of a fork after the first push to it. It returns whether Actions or a workflow was reported as disabled
 // before.
 func enableWorkflows(client *api.RESTClient, repository ghapi.GithubRepository) (bool, error) {
-	workflows, err := ghapi.ListWorkflows(client, repository)
-	if err != nil {
-		return false, fmt.Errorf("failed to list workflows: %v", err)
-	}
+	// The workflows and GitHub Actions are enabled at the same time
+	var (
+		enabled, wasDisabled bool
+		workflowsErr         error
+		actionsErr           error
+	)
+	parallel(
+		func() {
+			workflows, err := ghapi.ListWorkflows(client, repository)
+			if err != nil {
+				workflowsErr = fmt.Errorf("failed to list workflows: %v", err)
+				return
+			}
+			for _, w := range workflowsToEnable(workflows) {
+				if err := ghapi.EnableWorkflow(client, repository, w); err != nil {
+					workflowsErr = fmt.Errorf("failed to enable workflow %s: %v", w.Path, err)
+					return
+				}
+				enabled = true
+			}
+		},
+		func() {
+			var err error
+			wasDisabled, err = ghapi.EnableActions(client, repository)
+			if err != nil {
+				actionsErr = fmt.Errorf("failed to enable GitHub Actions: %v", err)
+			}
+		},
+	)
 
-	enabled := false
-	for _, w := range workflowsToEnable(workflows) {
-		if err := ghapi.EnableWorkflow(client, repository, w); err != nil {
-			return enabled, fmt.Errorf("failed to enable workflow %s: %v", w.Path, err)
-		}
-		enabled = true
+	switch {
+	case workflowsErr != nil && actionsErr != nil:
+		return enabled || wasDisabled, fmt.Errorf("%v; %v", workflowsErr, actionsErr)
+	case workflowsErr != nil:
+		return enabled || wasDisabled, workflowsErr
 	}
-
-	wasDisabled, err := ghapi.EnableActions(client, repository)
-	if err != nil {
-		return enabled, fmt.Errorf("failed to enable GitHub Actions: %v", err)
-	}
-
-	return enabled || wasDisabled, nil
+	return enabled || wasDisabled, actionsErr
 }
 
 // workflowsToEnable returns the workflows that are disabled, e.g. manually, for inactivity or in a fork. Active

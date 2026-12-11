@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AlecAivazis/survey/v2"
@@ -183,14 +184,25 @@ func GetRepository(client *api.RESTClient, fullName string) (GithubRepository, e
 // repository directly, either as collaborator or by a pending invitation. Access by organization ownership or
 // by teams is not included.
 func ListUsersWithWriteAccess(client *api.RESTClient, repository GithubRepository) ([]string, error) {
-	collaborators, err := getAllPages[GitHubCollaborator](client, fmt.Sprintf("repos/%s/collaborators?affiliation=direct", repository.FullName))
-	if err != nil {
-		return nil, err
+	// The collaborators and the invitations are requested at the same time
+	var (
+		collaborators                    []GitHubCollaborator
+		invitations                      []GitHubInvitation
+		collaboratorsErr, invitationsErr error
+		wg                               sync.WaitGroup
+	)
+	wg.Go(func() {
+		collaborators, collaboratorsErr = getAllPages[GitHubCollaborator](client, fmt.Sprintf("repos/%s/collaborators?affiliation=direct", repository.FullName))
+	})
+	wg.Go(func() {
+		invitations, invitationsErr = getAllPages[GitHubInvitation](client, fmt.Sprintf("repos/%s/invitations", repository.FullName))
+	})
+	wg.Wait()
+	if collaboratorsErr != nil {
+		return nil, collaboratorsErr
 	}
-
-	invitations, err := getAllPages[GitHubInvitation](client, fmt.Sprintf("repos/%s/invitations", repository.FullName))
-	if err != nil {
-		return nil, err
+	if invitationsErr != nil {
+		return nil, invitationsErr
 	}
 
 	logins := make([]string, 0)

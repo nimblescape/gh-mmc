@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/cli/go-gh/v2/pkg/api"
 )
@@ -100,14 +101,21 @@ type OrganizationMembership struct {
 
 // LoadOrganizationMembership loads the members and the pending invitations of an organization
 func LoadOrganizationMembership(client *api.RESTClient, orgName string) (*OrganizationMembership, error) {
-	members, err := ListOrganizationMembers(client, orgName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list members of organization %s: %v", orgName, err)
+	// The members and the invitations are requested at the same time
+	var (
+		members                    []GitHubUser
+		invitations                []GitHubOrganizationInvitation
+		membersErr, invitationsErr error
+		wg                         sync.WaitGroup
+	)
+	wg.Go(func() { members, membersErr = ListOrganizationMembers(client, orgName) })
+	wg.Go(func() { invitations, invitationsErr = ListOrganizationInvitations(client, orgName) })
+	wg.Wait()
+	if membersErr != nil {
+		return nil, fmt.Errorf("failed to list members of organization %s: %v", orgName, membersErr)
 	}
-
-	invitations, err := ListOrganizationInvitations(client, orgName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list pending invitations of organization %s: %v", orgName, err)
+	if invitationsErr != nil {
+		return nil, fmt.Errorf("failed to list pending invitations of organization %s: %v", orgName, invitationsErr)
 	}
 
 	m := &OrganizationMembership{
