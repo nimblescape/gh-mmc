@@ -28,6 +28,12 @@ const (
 
 	// contentTimeout is the time to wait for a repository created from a template or forked to be populated
 	contentTimeout = 60 * time.Second
+
+	// defaultJobs is the number of repositories that are processed at the same time by default. GitHub allows up to
+	// 100 concurrent requests and 900 points per minute, i.e. 1 point for every GET and 5 for every other request. An
+	// existing student repository costs about 15 points per run, so a course with 30 students stays at about half of
+	// it, even if the run takes less than a minute.
+	defaultJobs = 8
 )
 
 // repoNamePattern matches the characters GitHub allows in repository names
@@ -134,6 +140,8 @@ func checkStarter(starter ghapi.GithubRepository, starterExists bool, starterURL
 }
 
 func NewCmdPull(f *cmdutil.Factory) *cobra.Command {
+	var jobs int
+
 	cmd := &cobra.Command{
 		Use:   "pull",
 		Short: "Creates a course, or sets up, syncs, clones and pulls the repositories of a course",
@@ -190,11 +198,12 @@ func NewCmdPull(f *cmdutil.Factory) *cobra.Command {
 			repository, e.g. because its name was taken in the meantime. Invalid student
 			repositories are only reported: they are neither changed on GitHub, nor cloned or
 			pulled. Fix them on GitHub. A valid student repository that exists already is left
-			as is if the student has write access to it already, except that GitHub Actions
-			and all its workflows are enabled on every run: GitHub does not run the workflows
-			of a fork on events like push or schedule otherwise, and only knows the workflows
-			of a fork after the first push to it. Repositories are never deleted, neither on
-			GitHub nor locally.
+			as is if the student has write access to it already, except that GitHub Actions is
+			enabled on every run, and every workflow that is disabled: GitHub does not run the
+			workflows of a fork on events like push or schedule before Actions is enabled for
+			it, even though it reports Actions as enabled, and only knows the workflows of a
+			fork after the first push to it. Repositories are never deleted, neither on GitHub
+			nor locally.
 
 			The default branch of every valid student repository on GitHub is synchronized
 			with the starter repository before it is cloned or pulled, so that the students
@@ -212,26 +221,38 @@ func NewCmdPull(f *cmdutil.Factory) *cobra.Command {
 			Every valid student repository that is available on GitHub is cloned or pulled,
 			even if it could not be set up or synchronized completely.
 
-			The command lists the starter repository first and then every student once, by the
-			local folder and the URL of the repository, e.g.
+			The starter repository and the student repositories are processed in parallel, up
+			to --jobs repositories at the same time, 8 by default, since nearly all of the time
+			is spent waiting for GitHub. --jobs 1 processes them one after the other.
+
+			The command lists the starter repository first and then every student once, in the
+			order of the students, by the local folder and the URL of the repository, e.g.
 			Pulled: lastname.firstname (https://github.com/org/repo). The label tells what
 			happened: Created, Updated (made private, write access granted or workflows
 			enabled), Synced (changes of the starter repository merged), Cloned, Pulled, or
 			Clean if nothing changed, or Pending if the invitation of the student is not
 			accepted yet, Invalid or Failed. At the end, a table summarizes the status of the
 			students in the course.`),
-		Example: `$ gh mmc pull`,
+		Example: heredoc.Doc(`
+			$ gh mmc pull
+			$ gh mmc pull --jobs 1`),
 		Run: func(cmd *cobra.Command, args []string) {
-			Run()
+			if jobs < 1 {
+				mmc.Fatal(fmt.Errorf("--jobs must be at least 1, not %d", jobs))
+			}
+			Run(jobs)
 		},
 	}
+
+	cmd.Flags().IntVarP(&jobs, "jobs", "j", defaultJobs, "Number of repositories that are set up, synchronized, cloned and pulled at the same time")
 
 	return cmd
 }
 
 // Run creates a new course in the classroom root, or sets up the course of the course root, synchronizes the student
-// repositories with the starter repository, and clones and pulls the repositories of the course
-func Run() {
+// repositories with the starter repository, and clones and pulls the repositories of the course, up to jobs
+// repositories at the same time
+func Run(jobs int) {
 	// The course root is searched first, then the classroom root
 	courseFolder, err := mmc.FindCourseFolder()
 	isNewCourse := errors.Is(err, mmc.ErrCourseNotFound)
@@ -375,15 +396,6 @@ func Run() {
 		mmc.Fatal(err)
 	}
 
-	repositories, err := ghapi.ListAllOrganizationRepositories(client, org)
-	if err != nil {
-		mmc.Fatal(fmt.Errorf("failed to list repositories of organization %s: %v", org, err))
-	}
-	existing := make(map[string]ghapi.GithubRepository)
-	for _, r := range repositories {
-		existing[strings.ToLower(r.Name)] = r
-	}
-
 	starter, err := ghapi.GetRepository(client, starterFullName)
 	starterExists := err == nil
 	if err != nil && !ghapi.IsNotFound(err) {
@@ -435,33 +447,15 @@ func Run() {
 		mmc.Fatal(err)
 	}
 
-	// The starter repository is always cloned or pulled first, and is the first line of the list of repositories. Its
-	// local folder is always named after the classroom.
-	action, err := syncClone(client, starter, filepath.Join(courseFolder, classroom))
-	starterLine := fmt.Sprintf("%s (%s)", classroom, mmc.Cyan(starter.HtmlUrl))
-	failed := err != nil
-	switch {
-	case err != nil:
-		fmt.Printf("%s: %s: %v\n", labelFailed, starterLine, err)
-	case slices.Contains(starterChanges, starterCreated):
-		fmt.Printf("%s: %s\n", labelCreated, starterLine)
-	case len(starterChanges) > 0:
-		fmt.Printf("%s: %s, %s\n", labelUpdated, starterLine, strings.Join(starterChanges, ", "))
-	default:
-		fmt.Printf("%s: %s\n", action, starterLine)
-	}
-
 	students := make([]*student, 0, len(c.Students))
 	invitees := make([]ghapi.Invitee, 0, len(c.Students))
 	for _, cs := range c.Students {
-		name := mmc.StudentRepositoryName(classroom, course, cs.GithubUser)
 		students = append(students, &student{
 			name:       cs.Name,
 			githubUser: cs.GithubUser,
 			email:      cs.Email,
 			folder:     cs.FolderName(),
-			repoName:   name,
-			repository: existing[strings.ToLower(name)],
+			repoName:   mmc.StudentRepositoryName(classroom, course, cs.GithubUser),
 		})
 		invitees = append(invitees, ghapi.Invitee{Login: cs.GithubUser, Email: cs.Email})
 	}
@@ -477,12 +471,29 @@ func Run() {
 		}
 	}
 
-	// Every student is processed completely before the line of the student is printed, so that every student
-	// appears only once in the list of repositories
+	// The starter repository and the students are processed by up to jobs at the same time, since nearly all of the
+	// time is spent waiting for GitHub. The starter repository is the first line of the list of repositories, and its
+	// local folder is always named after the classroom. Every student is processed completely before the line of the
+	// student is printed, so that every student appears only once in the list of repositories, and the lines are
+	// printed in the order of the students.
+	starterFailed := false
+	runInOrder(len(students)+1, jobs, func(i int) string {
+		if i == 0 {
+			line, err := pullStarter(client, starter, starterChanges, classroom, filepath.Join(courseFolder, classroom))
+			starterFailed = err != nil
+			return line
+		}
+		s := students[i-1]
+		processStudent(client, s, org, starter, staff, courseFolder)
+		return s.line()
+	}, func(line string) {
+		fmt.Println(line)
+	})
+
+	// All jobs are done, so their results can be read
+	failed := starterFailed
 	statuses := make([]string, 0, len(students))
 	for _, s := range students {
-		processStudent(client, s, org, starter, staff, courseFolder)
-		fmt.Println(s.line())
 		statuses = append(statuses, s.status())
 		failed = failed || s.invalid != nil || len(s.errors) > 0
 	}
@@ -535,10 +546,51 @@ func printCourseTable(course, org string, statuses []string) {
 	}.Print()
 }
 
+// pullStarter clones or pulls the starter repository into the folder and returns its line in the list of
+// repositories, labeled with the most important outcome
+func pullStarter(client *api.RESTClient, starter ghapi.GithubRepository, changes []string, classroom, folder string) (string, error) {
+	action, err := syncClone(client, starter, folder)
+	line := fmt.Sprintf("%s (%s)", classroom, mmc.Cyan(starter.HtmlUrl))
+	switch {
+	case err != nil:
+		return fmt.Sprintf("%s: %s: %v", labelFailed, line, err), err
+	case slices.Contains(changes, starterCreated):
+		return fmt.Sprintf("%s: %s", labelCreated, line), nil
+	case len(changes) > 0:
+		return fmt.Sprintf("%s: %s, %s", labelUpdated, line, strings.Join(changes, ", ")), nil
+	}
+	return fmt.Sprintf("%s: %s", action, line), nil
+}
+
+// findStudentRepository returns the student repository on GitHub, or an empty repository if it does not exist. GitHub
+// answers a request for a renamed or transferred repository with the repository under its new name, which is not the
+// student repository.
+func findStudentRepository(client *api.RESTClient, org string, s *student) (ghapi.GithubRepository, error) {
+	fullName := org + "/" + s.repoName
+	repository, err := ghapi.GetRepository(client, fullName)
+	if ghapi.IsNotFound(err) {
+		return ghapi.GithubRepository{}, nil
+	}
+	if err != nil {
+		return ghapi.GithubRepository{}, err
+	}
+	if !strings.EqualFold(repository.FullName, fullName) {
+		return ghapi.GithubRepository{}, nil
+	}
+	return repository, nil
+}
+
 // processStudent checks the student repository on GitHub, sets it up for a member of the organization and
 // synchronizes it with the starter repository on GitHub. Then it clones or pulls it, so that its local clone has the
 // latest state. Invalid student repositories are only reported, they are neither changed nor cloned or pulled.
 func processStudent(client *api.RESTClient, s *student, org string, starter ghapi.GithubRepository, staff map[string]bool, courseFolder string) {
+	repository, err := findStudentRepository(client, org, s)
+	if err != nil {
+		s.fail(fmt.Errorf("failed to get the student repository %s/%s: %v", org, s.repoName, err))
+		return
+	}
+	s.repository = repository
+
 	checkStudentRepository(client, s, org, staff)
 	if s.invalid != nil || s.membership != ghapi.MembershipActive || len(s.errors) > 0 {
 		return
@@ -665,10 +717,12 @@ func setupStudentRepository(client *api.RESTClient, org string, starter ghapi.Gi
 	return repository, changes, nil
 }
 
-// enableWorkflows enables all workflows of the student repository and GitHub Actions for it. GitHub does not run the
-// workflows of a fork on events like push or schedule before, even though it reports Actions as enabled and the
-// workflows as active, so both are enabled on every run. GitHub only knows the workflows of a fork after the first
-// push to it. It returns whether Actions or a workflow was reported as disabled before.
+// enableWorkflows enables all workflows of the student repository that are not active, and GitHub Actions for it.
+// GitHub does not run the workflows of a fork on events like push or schedule before Actions is enabled for it, even
+// though it reports Actions as enabled and the workflows as active, so Actions is enabled on every run. An active
+// workflow runs once Actions is enabled, so enabling it again would only cost a request. GitHub only knows the
+// workflows of a fork after the first push to it. It returns whether Actions or a workflow was reported as disabled
+// before.
 func enableWorkflows(client *api.RESTClient, repository ghapi.GithubRepository) (bool, error) {
 	workflows, err := ghapi.ListWorkflows(client, repository)
 	if err != nil {
@@ -676,11 +730,11 @@ func enableWorkflows(client *api.RESTClient, repository ghapi.GithubRepository) 
 	}
 
 	enabled := false
-	for _, w := range workflows {
+	for _, w := range workflowsToEnable(workflows) {
 		if err := ghapi.EnableWorkflow(client, repository, w); err != nil {
 			return enabled, fmt.Errorf("failed to enable workflow %s: %v", w.Path, err)
 		}
-		enabled = enabled || w.State != "active"
+		enabled = true
 	}
 
 	wasDisabled, err := ghapi.EnableActions(client, repository)
@@ -689,6 +743,18 @@ func enableWorkflows(client *api.RESTClient, repository ghapi.GithubRepository) 
 	}
 
 	return enabled || wasDisabled, nil
+}
+
+// workflowsToEnable returns the workflows that are disabled, e.g. manually, for inactivity or in a fork. Active
+// workflows need not be enabled, and the workflow of a deleted workflow file cannot run anymore.
+func workflowsToEnable(workflows []ghapi.GithubWorkflow) []ghapi.GithubWorkflow {
+	disabled := []ghapi.GithubWorkflow{}
+	for _, w := range workflows {
+		if w.State != "active" && w.State != "deleted" {
+			disabled = append(disabled, w)
+		}
+	}
+	return disabled
 }
 
 // syncUpToDate is the merge type of a student repository that was up to date with the starter repository already
