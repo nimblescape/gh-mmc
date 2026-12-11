@@ -1,5 +1,7 @@
 package pull
 
+import "sync"
+
 // runInOrder runs job for the indexes 0 to n-1, up to jobs of them at the same time, and passes the lines they return
 // to output in the order of the indexes. A line is passed on as soon as it and all lines before it are returned, so that
 // the output is the same as if the jobs ran one after the other. runInOrder returns after the last line is passed on,
@@ -29,4 +31,13 @@ func runInOrder(n, jobs int, job func(i int) string, output func(line string)) {
 	for _, line := range lines {
 		output(<-line)
 	}
+}
+
+// parallel runs the functions at the same time and returns when all of them are done
+func parallel(fns ...func()) {
+	var wg sync.WaitGroup
+	for _, fn := range fns {
+		wg.Go(fn)
+	}
+	wg.Wait()
 }
