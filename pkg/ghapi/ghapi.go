@@ -76,7 +76,7 @@ func PromptForOrganization(client *api.RESTClient) (GitHubOrganization, error) {
 		return GitHubOrganization{}, err
 	}
 
-	return SelectOrganization(organizations)
+	return SelectOrganization("Select an organization (ESC or Ctrl+C to cancel):", organizations, 0)
 }
 
 // organizationOption returns the option of the organization in a prompt, i.e. its name and its login
@@ -87,28 +87,36 @@ func organizationOption(org GitHubOrganization) string {
 	return org.Login
 }
 
-// SelectOrganization prompts to select one of the organizations
-func SelectOrganization(organizations []GitHubOrganization) (GitHubOrganization, error) {
+// organizationSelect returns the prompt to select one of the organizations. The organization with the id currentId is
+// preselected, else the first one.
+func organizationSelect(message string, organizations []GitHubOrganization, currentId int) *survey.Select {
+	prompt := &survey.Select{Message: message}
+	for _, org := range organizations {
+		option := organizationOption(org)
+		prompt.Options = append(prompt.Options, option)
+		if org.Id == currentId {
+			prompt.Default = option
+		}
+	}
+	return prompt
+}
+
+// SelectOrganization prompts to select one of the organizations. The organization with the id currentId is
+// preselected, 0 preselects none.
+func SelectOrganization(message string, organizations []GitHubOrganization, currentId int) (GitHubOrganization, error) {
 	if len(organizations) == 0 {
 		return GitHubOrganization{}, errors.New("no organizations found")
 	}
 
 	optionMap := make(map[string]GitHubOrganization)
-	options := make([]string, 0, len(organizations))
-
 	for _, org := range organizations {
-		displayName := organizationOption(org)
-		optionMap[displayName] = org
-		options = append(options, displayName)
+		optionMap[organizationOption(org)] = org
 	}
 
 	var qs = []*survey.Question{
 		{
-			Name: "organization",
-			Prompt: &survey.Select{
-				Message: "Select an organization (ESC or Ctrl+C to cancel):",
-				Options: options,
-			},
+			Name:   "organization",
+			Prompt: organizationSelect(message, organizations, currentId),
 		},
 	}
 
@@ -129,6 +137,24 @@ func SelectOrganization(organizations []GitHubOrganization) (GitHubOrganization,
 	}
 
 	return optionMap[answer.Organization], nil
+}
+
+// ConfirmOrganizationChange asks whether to move a classroom from one organization to another, which is declined by
+// default
+func ConfirmOrganizationChange(from, to string) (bool, error) {
+	confirmed := false
+	err := survey.AskOne(&survey.Confirm{
+		Message: fmt.Sprintf("The classroom belongs to organization %s. Move it to %s and invite all students that are not members there?", from, to),
+		Default: false,
+	}, &confirmed)
+	if err != nil {
+		if isCancelled(err) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	return confirmed, nil
 }
 
 // SelectOrganizations prompts to select at least one of the organizations. The organizations with the logins in

@@ -41,11 +41,13 @@ func NewCmdInit(f *cmdutil.Factory) *cobra.Command {
 			- GitHub User  ... GitHub username of the student
 
 			The user will be prompted to select the GitHub organization from the list of
-			organizations the user is a member of, and then the organizations containing the
-			template repositories that courses are created from. At least one organization
-			must be selected. The organizations selected before are preselected, or for a new
-			classroom, the organization of the classroom. The selected organizations are
-			saved in .mmc/classroom.json.
+			organizations the user is a member of. The organization of an existing classroom
+			is preselected, and moving the classroom to another one must be confirmed. Then
+			the user selects the organizations containing the template repositories that
+			courses are created from. At least one organization must be selected. The
+			organizations selected before are preselected, or for a new classroom, the
+			organization of the classroom. The selected organizations are saved in
+			.mmc/classroom.json.
 
 			Students that are not members of the organization are invited to it, unless an
 			invitation is pending already. Inviting requires the user to be an owner of the
@@ -86,15 +88,32 @@ func NewCmdInit(f *cmdutil.Factory) *cobra.Command {
 				mmc.Fatal(fmt.Errorf("failed to list organizations: %v", err))
 			}
 
-			org, err := ghapi.SelectOrganization(organizations)
+			existing, err := mmc.LoadClassroomFrom(classroomFolder)
+			if err != nil {
+				// A new classroom has neither an organization nor template organizations yet
+				existing = mmc.NewClassroom()
+			}
+
+			// The organization of an existing classroom is preselected. Moving the classroom to another one invites
+			// all its students there, so it must be confirmed.
+			org, err := ghapi.SelectOrganization("Select the organization that hosts the student repositories, students are invited to it (ESC or Ctrl+C to cancel):", organizations, existing.Organization.Id)
 			if err != nil {
 				mmc.Fatal(fmt.Errorf("failed to get organization: %v", err))
+			}
+			if existing.Organization.Id != 0 && existing.Organization.Id != org.Id {
+				confirmed, err := ghapi.ConfirmOrganizationChange(existing.Organization.Login, org.Login)
+				if err != nil {
+					mmc.Fatal(fmt.Errorf("failed to confirm organization: %v", err))
+				}
+				if !confirmed {
+					mmc.Fatal(fmt.Errorf("the classroom stays in organization %s, nothing was changed", existing.Organization.Login))
+				}
 			}
 
 			// The template organizations of an existing classroom are preselected, else the organization of the
 			// classroom
 			defaults := []string{org.Login}
-			if existing, err := mmc.LoadClassroomFrom(classroomFolder); err == nil && len(existing.TemplateOrganizations) > 0 {
+			if len(existing.TemplateOrganizations) > 0 {
 				defaults = existing.TemplateOrganizationLogins()
 			}
 			templateOrgs, err := ghapi.SelectOrganizations("Select the organizations containing template repositories (ESC or Ctrl+C to cancel):", organizations, defaults)
