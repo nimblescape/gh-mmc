@@ -13,10 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AlecAivazis/survey/v2"
-	"github.com/AlecAivazis/survey/v2/terminal"
 	"github.com/cli/go-gh/v2/pkg/api"
 	"github.com/cli/go-gh/v2/pkg/auth"
+	"github.com/nimblescape/prompt"
 )
 
 type GitHubUser struct {
@@ -282,47 +281,31 @@ func PromptForTemplateRepository(templates []GithubRepository) (GithubRepository
 		return GithubRepository{}, errors.New("no template repositories found")
 	}
 
-	optionMap := make(map[string]GithubRepository)
 	options := make([]string, 0, len(templates))
-
 	for _, template := range templates {
-		optionMap[template.FullName] = template
 		options = append(options, template.FullName)
 	}
 
-	var answer string
-	err := survey.AskOne(&survey.Select{
-		Message:  "Select a template repository (ESC or Ctrl+C to cancel):",
-		Options:  options,
-		PageSize: 20,
-	}, &answer)
+	i, err := prompt.Select(prompt.List{
+		Message: "Select a template repository (ESC or Ctrl+C to cancel):",
+		Options: options,
+	})
 	if err != nil {
-		if isCancelled(err) {
-			return GithubRepository{}, errors.New("operation cancelled by user")
-		}
-		return GithubRepository{}, err
+		return GithubRepository{}, cancelled(err)
 	}
 
-	return optionMap[answer], nil
+	return templates[i], nil
 }
 
-// PromptForName asks for a name, proposing defaultName, until validate accepts it
+// PromptForName asks for a name, proposing defaultName, until validate accepts it. The name has no spaces at its start
+// and at its end.
 func PromptForName(message string, defaultName string, validate func(name string) error) (string, error) {
-	var name string
-	err := survey.AskOne(&survey.Input{
-		Message: message,
-		Default: defaultName,
-	}, &name, survey.WithValidator(func(ans interface{}) error {
-		return validate(strings.TrimSpace(ans.(string)))
-	}))
+	name, err := prompt.Input(message, defaultName, validate)
 	if err != nil {
-		if isCancelled(err) {
-			return "", errors.New("operation cancelled by user")
-		}
-		return "", err
+		return "", cancelled(err)
 	}
 
-	return strings.TrimSpace(name), nil
+	return name, nil
 }
 
 // CreateRepositoryFromTemplate creates a private repository with the full name, i.e. owner/name, from a template
@@ -458,8 +441,14 @@ func EnableActions(client *api.RESTClient, repository GithubRepository) (bool, e
 
 // isCancelled checks if a prompt was cancelled by the user (Ctrl+C, ESC, etc.)
 func isCancelled(err error) bool {
-	return err == terminal.InterruptErr ||
-		err.Error() == "interrupt" ||
-		err.Error() == "unexpected escape sequence from terminal" ||
-		strings.Contains(err.Error(), "escape sequence")
+	return errors.Is(err, prompt.ErrCancelled)
+}
+
+// cancelled returns the error of a prompt that ended without an answer: Esc, Ctrl+C or Ctrl+D, or the end of the input,
+// becomes "operation cancelled by user", and any other error stays as it is.
+func cancelled(err error) error {
+	if isCancelled(err) {
+		return errors.New("operation cancelled by user")
+	}
+	return err
 }
