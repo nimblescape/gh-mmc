@@ -7,10 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AlecAivazis/survey/v2"
-	"github.com/AlecAivazis/survey/v2/core"
-	"github.com/AlecAivazis/survey/v2/terminal"
 	"github.com/cli/go-gh/v2/pkg/api"
+	"github.com/nimblescape/prompt"
 )
 
 type GitHubOrganization struct {
@@ -87,18 +85,17 @@ func organizationOption(org GitHubOrganization) string {
 	return org.Login
 }
 
-// organizationSelect returns the prompt to select one of the organizations. The organization with the id currentId is
+// organizationList returns the list to select one of the organizations. The organization with the id currentId is
 // preselected, else the first one.
-func organizationSelect(message string, organizations []GitHubOrganization, currentId int) *survey.Select {
-	prompt := &survey.Select{Message: message}
-	for _, org := range organizations {
-		option := organizationOption(org)
-		prompt.Options = append(prompt.Options, option)
+func organizationList(message string, organizations []GitHubOrganization, currentId int) prompt.List {
+	list := prompt.List{Message: message}
+	for i, org := range organizations {
+		list.Options = append(list.Options, organizationOption(org))
 		if org.Id == currentId {
-			prompt.Default = option
+			list.Default = []int{i}
 		}
 	}
-	return prompt
+	return list
 }
 
 // SelectOrganization prompts to select one of the organizations. The organization with the id currentId is
@@ -108,45 +105,20 @@ func SelectOrganization(message string, organizations []GitHubOrganization, curr
 		return GitHubOrganization{}, errors.New("no organizations found")
 	}
 
-	optionMap := make(map[string]GitHubOrganization)
-	for _, org := range organizations {
-		optionMap[organizationOption(org)] = org
-	}
-
-	var qs = []*survey.Question{
-		{
-			Name:   "organization",
-			Prompt: organizationSelect(message, organizations, currentId),
-		},
-	}
-
-	answer := struct {
-		Organization string
-	}{}
-
-	err := survey.Ask(qs, &answer)
+	i, err := prompt.Select(organizationList(message, organizations, currentId))
 	if err != nil {
-		// Handle user cancellation (Ctrl+C, ESC, etc.)
-		if err == terminal.InterruptErr ||
-			err.Error() == "interrupt" ||
-			err.Error() == "unexpected escape sequence from terminal" ||
-			strings.Contains(err.Error(), "escape sequence") {
-			return GitHubOrganization{}, errors.New("operation cancelled by user")
-		}
-		return GitHubOrganization{}, err
+		return GitHubOrganization{}, cancelled(err)
 	}
 
-	return optionMap[answer.Organization], nil
+	return organizations[i], nil
 }
 
 // ConfirmOrganizationChange asks whether to move a classroom from one organization to another, which is declined by
 // default
 func ConfirmOrganizationChange(from, to string) (bool, error) {
-	confirmed := false
-	err := survey.AskOne(&survey.Confirm{
-		Message: fmt.Sprintf("The classroom belongs to organization %s. Move it to %s and invite all students that are not members there?", from, to),
-		Default: false,
-	}, &confirmed)
+	confirmed, err := prompt.Confirm(
+		fmt.Sprintf("The classroom belongs to organization %s. Move it to %s and invite all students that are not members there?", from, to),
+		false)
 	if err != nil {
 		if isCancelled(err) {
 			return false, nil
@@ -164,43 +136,23 @@ func SelectOrganizations(message string, organizations []GitHubOrganization, def
 		return nil, errors.New("no organizations found")
 	}
 
-	optionMap := make(map[string]GitHubOrganization)
-	options := make([]string, 0, len(organizations))
-	selected := []string{}
-
-	for _, org := range organizations {
-		option := organizationOption(org)
-		optionMap[option] = org
-		options = append(options, option)
+	// The prompt asks again until at least one organization is checked
+	list := prompt.List{Message: message, Min: 1}
+	for i, org := range organizations {
+		list.Options = append(list.Options, organizationOption(org))
 		if slices.ContainsFunc(defaults, func(login string) bool { return strings.EqualFold(login, org.Login) }) {
-			selected = append(selected, option)
+			list.Default = append(list.Default, i)
 		}
 	}
 
-	var answers []string
-	err := survey.AskOne(&survey.MultiSelect{
-		Message:  message,
-		Options:  options,
-		Default:  selected,
-		PageSize: 20,
-		VimMode:  false,
-		Help:     "[Use arrows to move, space to select, <right> to all, <left> to none, type to filter]",
-	}, &answers, survey.WithValidator(func(ans interface{}) error {
-		if list, ok := ans.([]core.OptionAnswer); ok && len(list) == 0 {
-			return errors.New("select at least one organization")
-		}
-		return nil
-	}))
+	checked, err := prompt.MultiSelect(list)
 	if err != nil {
-		if isCancelled(err) {
-			return nil, errors.New("operation cancelled by user")
-		}
-		return nil, err
+		return nil, cancelled(err)
 	}
 
-	result := make([]GitHubOrganization, 0, len(answers))
-	for _, answer := range answers {
-		result = append(result, optionMap[answer])
+	result := make([]GitHubOrganization, 0, len(checked))
+	for _, i := range checked {
+		result = append(result, organizations[i])
 	}
 
 	return result, nil
@@ -219,7 +171,6 @@ func PromptForCodespaceSelection(codespaces []GitHubCodespace, orgName string, g
 		return nil, errors.New("no clean non-running codespaces available")
 	}
 
-	optionMap := make(map[string]GitHubCodespace)
 	options := make([]string, 0, len(cleanNonRunningCodespaces))
 
 	// Calculate column widths for table alignment
@@ -276,48 +227,24 @@ func PromptForCodespaceSelection(codespaces []GitHubCodespace, orgName string, g
 			idleTimeout,
 			lastUsed)
 
-		optionMap[displayName] = cs
 		options = append(options, displayName)
 	}
 
-	var qs = []*survey.Question{
-		{
-			Name: "codespaces",
-			Prompt: &survey.MultiSelect{
-				Message:  "Select clean non-running codespaces to delete:",
-				Options:  options,
-				PageSize: 20,                                                                                      // Show at least 20 items before scrolling
-				VimMode:  false,                                                                                   // Disable vim mode so ESC doesn't toggle it
-				Help:     "[Use arrows to move, space to select, <right> to all, <left> to none, type to filter]", // Remove default help to prevent duplication
-			},
-		},
-	}
-
-	answer := struct {
-		Codespaces []string
-	}{}
-
-	err := survey.Ask(qs, &answer)
+	checked, err := prompt.MultiSelect(prompt.List{
+		Message: "Select clean non-running codespaces to delete:",
+		Options: options,
+	})
 	if err != nil {
-		// Handle user cancellation (Ctrl+C, ESC, etc.)
-		if err == terminal.InterruptErr ||
-			err.Error() == "interrupt" ||
-			err.Error() == "unexpected escape sequence from terminal" ||
-			strings.Contains(err.Error(), "escape sequence") {
-			return nil, errors.New("operation cancelled by user")
-		}
-		return nil, err
+		return nil, cancelled(err)
 	}
 
-	if len(answer.Codespaces) == 0 {
+	if len(checked) == 0 {
 		return nil, errors.New("no codespaces selected")
 	}
 
-	selectedCodespaces := make([]GitHubCodespace, 0, len(answer.Codespaces))
-	for _, selectedOption := range answer.Codespaces {
-		if cs, exists := optionMap[selectedOption]; exists {
-			selectedCodespaces = append(selectedCodespaces, cs)
-		}
+	selectedCodespaces := make([]GitHubCodespace, 0, len(checked))
+	for _, i := range checked {
+		selectedCodespaces = append(selectedCodespaces, cleanNonRunningCodespaces[i])
 	}
 
 	return selectedCodespaces, nil
