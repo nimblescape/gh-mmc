@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MakeNowJust/heredoc"
@@ -227,7 +228,10 @@ func NewCmdPull(f *cmdutil.Factory) *cobra.Command {
 			time is spent waiting for GitHub. The steps of a student repository that do not
 			depend on each other run at the same time as well, e.g. granting write access,
 			enabling the workflows, and synchronizing and pulling it. --jobs 1 processes the
-			repositories one after the other.
+			repositories one after the other. Student repositories are forked one at a time,
+			though, since GitHub refuses to create many forks at the same time. If GitHub
+			refuses a fork for its rate limit anyway, the command waits as long as GitHub asks,
+			up to 2 minutes, and tries again, up to 3 times.
 
 			The command lists the starter repository first and then every student once, in the
 			order of the students, by the local folder and the URL of the repository, e.g.
@@ -732,6 +736,39 @@ func checkStudentRepository(client *api.RESTClient, s *student, org string, staf
 	}
 }
 
+// forkMu makes sure that only one fork is created at a time. GitHub refuses to create many forks at the same time
+// with 429 Too Many Requests.
+var forkMu sync.Mutex
+
+const (
+	// maxForkAttempts is the number of times creating a fork is attempted if GitHub refuses it for its rate limit
+	maxForkAttempts = 3
+
+	// maxForkWait is the longest time to wait for GitHub's rate limit before trying to create a fork again. If
+	// GitHub asks to wait longer, the fork fails, and running the command again later creates it.
+	maxForkWait = 2 * time.Minute
+)
+
+// sleep waits for the duration, and is replaced by tests
+var sleep = time.Sleep
+
+// createFork forks the starter repository into the student repository with the name, one fork at a time. If GitHub
+// refuses it for its rate limit, it waits as long as GitHub asks and tries again.
+func createFork(client *api.RESTClient, starter ghapi.GithubRepository, org, name string) (ghapi.GithubRepository, error) {
+	forkMu.Lock()
+	defer forkMu.Unlock()
+
+	for attempt := 1; ; attempt++ {
+		fork, err := ghapi.CreateFork(client, starter, org, name)
+		wait, limited := ghapi.RateLimitWait(err, time.Now())
+		if !limited || attempt == maxForkAttempts || wait > maxForkWait {
+			return fork, err
+		}
+		fmt.Fprintf(os.Stderr, "GitHub's rate limit refused to fork %s/%s, trying again in %v...\n", org, name, wait.Round(time.Second))
+		sleep(wait)
+	}
+}
+
 // setupStudentRepository forks the starter repository into the student repository unless it exists already, and makes
 // sure it is private. It returns the student repository and the changes made to it. On errors, it returns the student
 // repository as well if it exists. If GitHub returns another repository than the requested fork, the student
@@ -739,7 +776,7 @@ func checkStudentRepository(client *api.RESTClient, s *student, org string, staf
 func setupStudentRepository(client *api.RESTClient, org string, starter ghapi.GithubRepository, s *student) (ghapi.GithubRepository, []string, error) {
 	repository := s.repository
 	if repository.FullName == "" {
-		fork, err := ghapi.CreateFork(client, starter, org, s.repoName)
+		fork, err := createFork(client, starter, org, s.repoName)
 		if err != nil {
 			return ghapi.GithubRepository{}, nil, fmt.Errorf("failed to fork %s: %v", starter.FullName, err)
 		}
