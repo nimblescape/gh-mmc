@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -138,6 +139,38 @@ func DeleteRepository(client *api.RESTClient, repository GithubRepository) error
 // ListForks returns all forks of the repository
 func ListForks(client *api.RESTClient, repository GithubRepository) ([]GithubRepository, error) {
 	return getAllPages[GithubRepository](client, fmt.Sprintf("repos/%s/forks", repository.FullName))
+}
+
+// defaultRateLimitWait is the time to wait after GitHub refused a request for a secondary rate limit without saying
+// how long to wait. GitHub asks to wait at least one minute then.
+const defaultRateLimitWait = time.Minute
+
+// RateLimitWait checks if the error is a response of the GitHub API that refused the request for a rate limit, i.e.
+// 429 Too Many Requests, or 403 Forbidden for a rate limit, and returns how long to wait before trying again, as
+// GitHub asks for it: the seconds of the retry-after header, else until the time of the x-ratelimit-reset header if
+// no request is remaining, else one minute.
+func RateLimitWait(err error, now time.Time) (time.Duration, bool) {
+	var httpErr *api.HTTPError
+	if !errors.As(err, &httpErr) {
+		return 0, false
+	}
+	remaining := httpErr.Headers.Get("X-RateLimit-Remaining")
+	limited := httpErr.StatusCode == http.StatusTooManyRequests ||
+		httpErr.StatusCode == http.StatusForbidden && (remaining == "0" || strings.Contains(strings.ToLower(httpErr.Message), "rate limit"))
+	if !limited {
+		return 0, false
+	}
+
+	if seconds, err := strconv.Atoi(httpErr.Headers.Get("Retry-After")); err == nil && seconds >= 0 {
+		return time.Duration(seconds) * time.Second, true
+	}
+	if reset, err := strconv.ParseInt(httpErr.Headers.Get("X-RateLimit-Reset"), 10, 64); err == nil && remaining == "0" {
+		if wait := time.Unix(reset, 0).Sub(now); wait > 0 {
+			return wait, true
+		}
+		return 0, true
+	}
+	return defaultRateLimitWait, true
 }
 
 // IsNotFound checks if the error is a Not Found response of the GitHub API
