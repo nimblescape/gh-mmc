@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cli/cli/v2/pkg/cmd/factory"
 	"github.com/spf13/cobra"
 )
 
@@ -70,7 +69,7 @@ func TestCompletionAndHelpDoNotCallGh(t *testing.T) {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			calls := setupStubGh(t)
 
-			cmd := NewRootCmd(factory.New("test"))
+			cmd := NewRootCmd()
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&out)
@@ -91,7 +90,7 @@ func TestCompletionAndHelpDoNotCallGh(t *testing.T) {
 
 // TestCommandsEnsureAuth checks that every command of gh mmc still makes sure that gh is logged in before it runs
 func TestCommandsEnsureAuth(t *testing.T) {
-	root := NewRootCmd(factory.New("test"))
+	root := NewRootCmd()
 
 	var walk func(cmd *cobra.Command)
 	walk = func(cmd *cobra.Command) {

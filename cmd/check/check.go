@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
-	"github.com/cli/cli/v2/pkg/cmdutil"
 	"github.com/majikmate/gh-mmc/pkg/mmc"
 	"github.com/majikmate/gh-mmc/pkg/similarity"
 	"github.com/spf13/cobra"
@@ -22,7 +21,7 @@ const (
 	orderByStudent    = "student"
 )
 
-func NewCmdCheck(f *cmdutil.Factory) *cobra.Command {
+func NewCmdCheck() *cobra.Command {
 	var fileExtensions []string
 	var threshold float64
 	var ignoreFiles []string

@@ -1,7 +1,6 @@
 package root
 
 import (
-	"github.com/cli/cli/v2/pkg/cmdutil"
 	"github.com/majikmate/gh-mmc/cmd/check"
 	"github.com/majikmate/gh-mmc/cmd/codespaces"
 	"github.com/majikmate/gh-mmc/cmd/deletion"
@@ -12,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func NewRootCmd(f *cmdutil.Factory) *cobra.Command {
+func NewRootCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mmc <command>",
 		Short: "\nAn opinionated CLI to manage the student repositories of classes in a GitHub organization",
@@ -27,12 +26,12 @@ func NewRootCmd(f *cmdutil.Factory) *cobra.Command {
 		},
 	}
 
-	cmd.AddCommand(initialize.NewCmdInit(f))
-	cmd.AddCommand(pull.NewCmdPull(f))
-	cmd.AddCommand(check.NewCmdCheck(f))
-	cmd.AddCommand(codespaces.NewCmdCodespaces(f))
-	cmd.AddCommand(deletion.NewCmdClean(f))
-	cmd.AddCommand(deletion.NewCmdPurge(f))
+	cmd.AddCommand(initialize.NewCmdInit())
+	cmd.AddCommand(pull.NewCmdPull())
+	cmd.AddCommand(check.NewCmdCheck())
+	cmd.AddCommand(codespaces.NewCmdCodespaces())
+	cmd.AddCommand(deletion.NewCmdClean())
+	cmd.AddCommand(deletion.NewCmdPurge())
 
 	return cmd
 }
