@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/MakeNowJust/heredoc"
-	"github.com/cli/cli/v2/pkg/cmdutil"
 	"github.com/cli/go-gh/v2"
 	"github.com/cli/go-gh/v2/pkg/api"
 	"github.com/majikmate/gh-mmc/pkg/ghapi"
@@ -141,7 +140,7 @@ func checkStarter(starter ghapi.GithubRepository, starterExists bool, starterURL
 	return nil
 }
 
-func NewCmdPull(f *cmdutil.Factory) *cobra.Command {
+func NewCmdPull() *cobra.Command {
 	var jobs int
 
 	cmd := &cobra.Command{

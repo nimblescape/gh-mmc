@@ -8,14 +8,13 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
-	"github.com/cli/cli/v2/pkg/cmdutil"
 	"github.com/cli/go-gh/v2/pkg/api"
 	"github.com/majikmate/gh-mmc/pkg/ghapi"
 	"github.com/majikmate/gh-mmc/pkg/mmc"
 	"github.com/spf13/cobra"
 )
 
-func NewCmdInit(f *cmdutil.Factory) *cobra.Command {
+func NewCmdInit() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Creates or updates the roster of the classroom and invites the students",

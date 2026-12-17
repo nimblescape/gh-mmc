@@ -8,14 +8,13 @@ import (
 	"time"
 
 	"github.com/MakeNowJust/heredoc"
-	"github.com/cli/cli/v2/pkg/cmdutil"
 	"github.com/cli/go-gh/v2/pkg/api"
 	"github.com/majikmate/gh-mmc/pkg/ghapi"
 	"github.com/majikmate/gh-mmc/pkg/mmc"
 	"github.com/spf13/cobra"
 )
 
-func NewCmdCodespaces(f *cmdutil.Factory) *cobra.Command {
+func NewCmdCodespaces() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "codespaces",
 		Short: "Manage codespaces for organizations",
@@ -39,13 +38,13 @@ func NewCmdCodespaces(f *cmdutil.Factory) *cobra.Command {
 			is interrupted.`),
 	}
 
-	cmd.AddCommand(NewCmdCodespacesList(f))
-	cmd.AddCommand(NewCmdCodespacesRm(f))
+	cmd.AddCommand(NewCmdCodespacesList())
+	cmd.AddCommand(NewCmdCodespacesRm())
 
 	return cmd
 }
 
-func NewCmdCodespacesList(f *cmdutil.Factory) *cobra.Command {
+func NewCmdCodespacesList() *cobra.Command {
 	var orgName string
 
 	cmd := &cobra.Command{
@@ -237,7 +236,7 @@ $ gh mmc codespaces list --org my-org`,
 	return cmd
 }
 
-func NewCmdCodespacesRm(f *cmdutil.Factory) *cobra.Command {
+func NewCmdCodespacesRm() *cobra.Command {
 	var orgName string
 	var verbose bool
 	var all bool

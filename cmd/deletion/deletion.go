@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc"
-	"github.com/cli/cli/v2/pkg/cmdutil"
 	"github.com/cli/go-gh/v2/pkg/api"
 	"github.com/majikmate/gh-mmc/pkg/ghapi"
 	"github.com/majikmate/gh-mmc/pkg/mmc"
@@ -52,7 +51,7 @@ type target struct {
 	err     error
 }
 
-func NewCmdClean(f *cmdutil.Factory) *cobra.Command {
+func NewCmdClean() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "clean",
 		Short: "Removes the local clones of all repositories of a course",
@@ -81,7 +80,7 @@ func NewCmdClean(f *cmdutil.Factory) *cobra.Command {
 	return cmd
 }
 
-func NewCmdPurge(f *cmdutil.Factory) *cobra.Command {
+func NewCmdPurge() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "purge",
 		Short: "Deletes all repositories of a course on GitHub and locally",
